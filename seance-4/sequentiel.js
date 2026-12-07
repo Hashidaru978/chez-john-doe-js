@@ -1,19 +1,27 @@
 // Séance 4 – Atelier 1 : le stock de toute la carte.
-// Serveur lancé dans un autre terminal (node serveur/serveur.js). Regardez-le pendant l'exécution !
-//   node seance-4/sequentiel.js
+// node seance-4/sequentiel.js
 
 import { plats } from "../donnees/menu.js";
 import { API, obtenirJSON, chronometrer } from "../outils/api.js";
 import { verifier, bilan } from "../outils/verifier.js";
 
-// 1. Une requête APRÈS l'autre (for…of + await). Renvoie [{ platId, quantite }, …]
+// 1. Version séquentielle
 async function stocksSequentiels(liste) {
-  // À compléter
+  const stocks = [];
+
+  for (const plat of liste) {
+    const stock = await obtenirJSON(`${API}/stock/${plat.id}`);
+    stocks.push(stock);
+  }
+
+  return stocks;
 }
 
-// 3. Toutes les requêtes EN MÊME TEMPS (map + Promise.all)
+// 3. Version concurrente
 async function stocksConcurrents(liste) {
-  // À compléter
+  return await Promise.all(
+    liste.map((plat) => obtenirJSON(`${API}/stock/${plat.id}`)),
+  );
 }
 
 // ---------- Exécution : ne pas modifier ----------
