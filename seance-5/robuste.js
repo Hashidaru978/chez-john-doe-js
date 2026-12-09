@@ -6,22 +6,90 @@ import { verifier, bilan, pause } from "../outils/verifier.js";
 
 // ---------- Étape 1 : nouvelle tentative bornée ----------
 
-// true pour : TimeoutError, TypeError (réseau), ErreurHttp 429, 502, 503, 504. false sinon (et pour AbortError).
 function estPassagere(erreur) {
-  // À compléter
+  if (erreur.name === "AbortError") {
+    return false;
+  }
+
+  if (erreur.name === "TimeoutError" || erreur instanceof TypeError) {
+    return true;
+  }
+
+  return (
+    erreur instanceof ErreurHttp && [429, 502, 503, 504].includes(erreur.statut)
+  );
 }
 
-// Réessaie « operation » si l'erreur est passagère, au plus « tentatives » fois,
-// avec un délai de delaiInitial, puis × 2, × 4… (+ un peu de hasard) entre les essais.
-async function avecNouvellesTentatives(operation, { tentatives = 3, delaiInitial = 200, signal } = {}) {
-  // À compléter
+// Pause annulable avec nettoyage
+function pauseAnnulable(ms, { signal } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      return reject(signal.reason);
+    }
+
+    const quandAnnule = () => {
+      clearTimeout(minuteur);
+      reject(signal.reason);
+    };
+
+    const minuteur = setTimeout(() => {
+      signal?.removeEventListener("abort", quandAnnule);
+      resolve();
+    }, ms);
+
+    signal?.addEventListener("abort", quandAnnule, {
+      once: true,
+    });
+  });
+}
+
+// Nouvelle tentative bornée
+async function avecNouvellesTentatives(
+  operation,
+  { tentatives = 3, delaiInitial = 200, signal } = {},
+) {
+  for (let essai = 1; ; essai++) {
+    signal?.throwIfAborted();
+
+    try {
+      return await operation();
+    } catch (erreur) {
+      signal?.throwIfAborted();
+
+      if (essai >= tentatives || !estPassagere(erreur)) {
+        throw erreur;
+      }
+
+      const delai = delaiInitial * 2 ** (essai - 1) + Math.random() * 100;
+
+      console.log(
+        `Essai ${essai} raté (${erreur.message}), nouvel essai dans ${Math.round(delai)} ms`,
+      );
+
+      await pauseAnnulable(delai, { signal });
+    }
+  }
 }
 
 // ---------- Étape 2 : la dernière recherche gagne ----------
 
-// Renvoie une fonction rechercher(texte) qui annule la recherche précédente avant d'en lancer une nouvelle.
 function creerRecherche() {
-  // À compléter
+  let controleurEnCours = null;
+
+  return async function rechercher(texte) {
+    controleurEnCours?.abort();
+
+    controleurEnCours = new AbortController();
+
+    const { resultats } = await obtenirJSON(
+      `${API}/recherche?q=${encodeURIComponent(texte)}`,
+      {
+        signal: controleurEnCours.signal,
+      },
+    );
+
+    return resultats;
+  };
 }
 
 // ---------- Exécution : ne pas modifier ----------
@@ -41,20 +109,57 @@ const compter = (fn) => () => {
 console.log("\nÉtape 1 – nouvelles tentatives");
 const cle = Date.now();
 appels = 0;
-verifier("instable (2 échecs) : réussi", await resultat(avecNouvellesTentatives(compter(() => obtenirJSON(`${API}/instable?echecs=2&cle=a${cle}`)))), { message: "Réussi après 2 échec(s)" });
+verifier(
+  "instable (2 échecs) : réussi",
+  await resultat(
+    avecNouvellesTentatives(
+      compter(() => obtenirJSON(`${API}/instable?echecs=2&cle=a${cle}`)),
+    ),
+  ),
+  { message: "Réussi après 2 échec(s)" },
+);
 verifier("… en 3 essais", appels, 3);
 appels = 0;
-verifier("instable (5 échecs) : abandon", await resultat(avecNouvellesTentatives(compter(() => obtenirJSON(`${API}/instable?echecs=5&cle=b${cle}`)))), "ErreurHttp 503");
+verifier(
+  "instable (5 échecs) : abandon",
+  await resultat(
+    avecNouvellesTentatives(
+      compter(() => obtenirJSON(`${API}/instable?echecs=5&cle=b${cle}`)),
+    ),
+  ),
+  "ErreurHttp 503",
+);
 verifier("… après 3 essais", appels, 3);
 appels = 0;
-verifier("404 : erreur tout de suite", await resultat(avecNouvellesTentatives(compter(() => obtenirJSON(`${API}/plats/ZZZ`)))), "ErreurHttp 404");
+verifier(
+  "404 : erreur tout de suite",
+  await resultat(
+    avecNouvellesTentatives(compter(() => obtenirJSON(`${API}/plats/ZZZ`))),
+  ),
+  "ErreurHttp 404",
+);
 verifier("… en 1 seul essai", appels, 1);
 appels = 0;
-verifier("trop lent à chaque essai : TimeoutError", await resultat(avecNouvellesTentatives(compter(() => obtenirJSON(`${API}/lent?ms=3000`, { signal: AbortSignal.timeout(500) })))), "TimeoutError");
+verifier(
+  "trop lent à chaque essai : TimeoutError",
+  await resultat(
+    avecNouvellesTentatives(
+      compter(() =>
+        obtenirJSON(`${API}/lent?ms=3000`, {
+          signal: AbortSignal.timeout(500),
+        }),
+      ),
+    ),
+  ),
+  "TimeoutError",
+);
 verifier("… après 3 essais", appels, 3);
 
-console.log("\nÉtape 2 – la recherche naïve (chaque réponse s'affiche dès qu'elle arrive)");
-const afficher = (texte) => (r) => console.log(`  « ${texte} » → ${r.map((p) => p.nom).join(", ")}`);
+console.log(
+  "\nÉtape 2 – la recherche naïve (chaque réponse s'affiche dès qu'elle arrive)",
+);
+const afficher = (texte) => (r) =>
+  console.log(`  « ${texte} » → ${r.map((p) => p.nom).join(", ")}`);
 async function simulerFrappe(rechercher) {
   const enCours = [];
   for (const texte of ["g", "ga", "gar"]) {
@@ -70,7 +175,11 @@ async function simulerFrappe(rechercher) {
   }
   await Promise.all(enCours);
 }
-await simulerFrappe(async (texte) => (await obtenirJSON(`${API}/recherche?q=${encodeURIComponent(texte)}`)).resultats);
+await simulerFrappe(
+  async (texte) =>
+    (await obtenirJSON(`${API}/recherche?q=${encodeURIComponent(texte)}`))
+      .resultats,
+);
 
 console.log("\nÉtape 2 – avec creerRecherche");
 const rechercher = creerRecherche();
